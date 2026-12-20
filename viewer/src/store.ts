@@ -1,6 +1,6 @@
 // Application state: one reducer owns runs, playback position and view options.
 
-import type { Health } from "./lib/api";
+import type { Health, Sensitivity } from "./lib/api";
 import { nearestStep, type Run } from "./lib/fscope";
 
 export const PALETTE = [
@@ -28,6 +28,8 @@ export interface ViewOptions {
   trails: boolean;
   arrows: boolean;
   x1hat: boolean;
+  /** Draw the model's velocity field behind 2-D points (live server only). */
+  field: boolean;
 }
 
 export interface BrushState {
@@ -49,6 +51,8 @@ export interface State {
   selected: number | null;
   view: ViewOptions;
   brush: BrushState;
+  /** Sensitivity results from the server, by run name. Server run names are never reused. */
+  sensitivity: Record<string, Sensitivity>;
   message: string | null;
   loadError: string | null;
 }
@@ -61,8 +65,9 @@ export const initialState: State = {
   step: 0,
   playing: false,
   selected: null,
-  view: { trails: true, arrows: false, x1hat: false },
+  view: { trails: true, arrows: false, x1hat: false, field: false },
   brush: { enabled: false, size: 2, mask: null, width: 0, height: 0 },
+  sensitivity: {},
   message: null,
   loadError: null,
 };
@@ -80,6 +85,7 @@ export type Action =
   | { type: "select"; sample: number | null }
   | { type: "view"; key: keyof ViewOptions; value: boolean }
   | { type: "brush"; patch: Partial<BrushState> }
+  | { type: "sensitivity"; result: Sensitivity }
   | { type: "loadError"; error: string | null };
 
 export function activeRun(state: State): Run | null {
@@ -181,7 +187,15 @@ export function reducer(state: State, action: Action): State {
     case "removeRun": {
       const runs = state.runs.filter((e) => e.run.name !== action.name);
       const active = state.active === action.name ? runs[0]?.run.name ?? null : state.active;
-      return { ...state, runs, active, step: active === state.active ? state.step : 0, playing: false };
+      const { [action.name]: _dropped, ...sensitivity } = state.sensitivity;
+      return {
+        ...state,
+        runs,
+        active,
+        sensitivity,
+        step: active === state.active ? state.step : 0,
+        playing: false,
+      };
     }
     case "setStep":
       return { ...state, step: clampStep(activeRun(state), action.step) };
@@ -201,6 +215,8 @@ export function reducer(state: State, action: Action): State {
       return { ...state, view: { ...state.view, [action.key]: action.value } };
     case "brush":
       return { ...state, brush: { ...state.brush, ...action.patch } };
+    case "sensitivity":
+      return { ...state, sensitivity: { ...state.sensitivity, [action.result.run]: action.result } };
     case "loadError":
       return { ...state, loadError: action.error };
   }

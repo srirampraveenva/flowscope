@@ -575,6 +575,21 @@ input[type="checkbox"] {
   right: 12px;
 }
 
+.chart .sens-bar {
+  fill: var(--accent);
+  fill-opacity: 0.45;
+}
+
+.chart .sens-bar.current {
+  fill: var(--warn);
+  fill-opacity: 0.95;
+}
+
+.sens-readout {
+  min-height: 1.4em;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Compare table */
 
 .table {

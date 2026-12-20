@@ -90,8 +90,9 @@ flowscope serve --model path/to/models.py:make_model
 - Plots over t: velocity norm, cosine between consecutive velocities, distance from `x1_hat` to the final sample, change in `x1_hat` per step
 - Compare table: NFE, straightness and RMS error against the reference run
 - Live mode (`flowscope serve` with a model): add noise to or scale the state at the current step, optionally inside a painted mask, and re-run from there. The branch is added as a new run with a diff against its parent.
+- Also in live mode: per-step sensitivity bars (change in the final sample per unit of noise added at that step), the model's velocity field behind 2-D runs, and solver comparisons from the same noise, kept as runs.
 
-The same metrics are available in `flowscope.diagnostics`, plus `sensitivity`, which perturbs the state at each step and measures the change in the final sample.
+The same metrics, plus `sensitivity`, are available in `flowscope.diagnostics`.
 
 ## Conventions
 

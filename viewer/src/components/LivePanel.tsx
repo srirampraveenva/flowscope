@@ -5,6 +5,7 @@ import { dataKind, imageGeometry, type ImageGeometry } from "../lib/datakind";
 import type { TraceFile } from "../lib/fscope";
 import { activeRun } from "../store";
 import { metaString } from "../format";
+import { SensitivityChart } from "./SensitivityChart";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -54,6 +55,7 @@ export function LivePanel() {
       <RecordForm />
       {run && <EditForm />}
       {run && <CompareForm />}
+      {run && <SensitivitySection />}
       {state.health && state.health.models.length === 0 && (
         <p className="muted small">The server reports no models.</p>
       )}
@@ -346,6 +348,55 @@ function CompareForm() {
         </div>
         {act.error && <p className="form-error">{act.error}</p>}
       </form>
+    </details>
+  );
+}
+
+function SensitivitySection() {
+  const { state, dispatch } = useStore();
+  const run = activeRun(state)!;
+  const [scale, setScale] = useState("0.05");
+  const [seed, setSeed] = useState("0");
+  const act = useAction();
+  const result = state.sensitivity[run.name];
+  const model = metaString(run.meta, "model");
+  const attached = model !== null && state.health!.models.includes(model);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void act.run(async () => {
+      const res = await api.sensitivity({ run: run.name, scale: num(scale, 0.05), seed: num(seed, 0) });
+      dispatch({ type: "sensitivity", result: res });
+    });
+  };
+
+  return (
+    <details className="live-section" open={Boolean(result)}>
+      <summary>Sensitivity</summary>
+      <form onSubmit={submit} className="form-grid">
+        <Field label="Noise std">
+          <input type="number" step="any" min={0} value={scale} onChange={(e) => setScale(e.target.value)} />
+        </Field>
+        <Field label="Seed">
+          <input type="number" value={seed} onChange={(e) => setSeed(e.target.value)} />
+        </Field>
+        <div className="form-actions">
+          <button className="btn primary" type="submit" disabled={act.busy || !attached}>
+            {act.busy ? "Computing..." : result ? "Recompute" : "Sensitivity"}
+          </button>
+          {!attached && <span className="muted small">The model of {run.name} is not loaded.</span>}
+        </div>
+        {act.error && <p className="form-error">{act.error}</p>}
+      </form>
+      {result && (
+        <>
+          <SensitivityChart result={result} ts={run.ts} step={state.step} />
+          <p className="muted small">
+            Change in the final sample per unit of noise added at each step, batch mean. Above the dashed line at
+            1, changes made at that step grow by the end.
+          </p>
+        </>
+      )}
     </details>
   );
 }

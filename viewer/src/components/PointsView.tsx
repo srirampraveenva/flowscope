@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useStore } from "../context";
 import { useDevicePixelRatio, useSize } from "../hooks";
 import { dataKind } from "../lib/datakind";
 import { nearestStep, type Run } from "../lib/fscope";
 import { maxVelocityNorm } from "../lib/cache";
 import { activeRun, drawnEntries, type RunEntry } from "../store";
-import { fmt } from "../format";
+import { fmt, metaString } from "../format";
+import type { FieldRequest, VelocityField } from "../lib/api";
+import { cachedField, fieldBounds, fieldKey, loadField } from "../lib/field";
 
 interface Bounds {
   x0: number;
@@ -40,6 +42,9 @@ function runBounds(run: Run): Bounds {
 interface Transform {
   sx: (x: number) => number;
   sy: (y: number) => number;
+  /** Data coordinates of a canvas point. */
+  ix: (px: number) => number;
+  iy: (py: number) => number;
   scale: number;
   span: number;
 }
@@ -54,6 +59,8 @@ function makeTransform(b: Bounds, w: number, h: number): Transform {
   return {
     sx: (x) => w / 2 + (x - cx) * scale,
     sy: (y) => h / 2 - (y - cy) * scale,
+    ix: (px) => cx + (px - w / 2) / scale,
+    iy: (py) => cy - (py - h / 2) / scale,
     scale,
     span: Math.max(bw, bh),
   };
@@ -174,6 +181,93 @@ function drawRun(
   ctx.globalAlpha = 1;
 }
 
+const FIELD_GRID = 24;
+// Wait this long after the step or view changes before fetching a new field.
+const FIELD_DEBOUNCE_MS = 120;
+
+/** Faint arrows of equal length, opacity by speed, behind the points. */
+function drawField(ctx: CanvasRenderingContext2D, field: VelocityField, tf: Transform, w: number, h: number) {
+  const { grid, bounds, u, v } = field;
+  const [x0, x1, y0, y1] = bounds;
+  const cell = Math.min((x1 - x0) / (grid - 1), (y1 - y0) / (grid - 1)) * tf.scale;
+  const len = Math.max(4, Math.min(cell * 0.7, 22));
+  let max = 0;
+  for (let i = 0; i < u.length; i++) {
+    const m = Math.hypot(u[i], v[i]);
+    if (Number.isFinite(m) && m > max) max = m;
+  }
+  if (!(max > 0)) return;
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1;
+  for (let i = 0; i < grid; i++) {
+    const y = y0 + ((y1 - y0) * i) / (grid - 1);
+    const py = tf.sy(y);
+    if (py < -len || py > h + len) continue;
+    for (let j = 0; j < grid; j++) {
+      const x = x0 + ((x1 - x0) * j) / (grid - 1);
+      const px = tf.sx(x);
+      if (px < -len || px > w + len) continue;
+      const a = u[i * grid + j];
+      const b = v[i * grid + j];
+      const m = Math.hypot(a, b);
+      if (!Number.isFinite(m) || m === 0) continue;
+      const ux = a / m;
+      const uy = -b / m;
+      const hx = (ux * len) / 2;
+      const hy = (uy * len) / 2;
+      const tx = px + hx;
+      const ty = py + hy;
+      ctx.globalAlpha = 0.08 + 0.32 * Math.sqrt(m / max);
+      ctx.beginPath();
+      ctx.moveTo(px - hx, py - hy);
+      ctx.lineTo(tx, ty);
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - 3.5 * ux + 2 * uy, ty - 3.5 * uy - 2 * ux);
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - 3.5 * ux - 2 * uy, ty - 3.5 * uy + 2 * ux);
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** Fetch the velocity field for req after a short delay, keeping the last one shown meanwhile. */
+function useVelocityField(req: FieldRequest | null): { field: VelocityField | null; error: string | null } {
+  const [field, setField] = useState<VelocityField | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = req ? fieldKey(req) : null;
+  useEffect(() => {
+    if (!req) {
+      setField(null);
+      setError(null);
+      return;
+    }
+    const hit = cachedField(req);
+    if (hit) {
+      setField(hit);
+      setError(null);
+      return;
+    }
+    const ctl = new AbortController();
+    const id = window.setTimeout(() => {
+      loadField(req, ctl.signal).then(
+        (f) => {
+          setField(f);
+          setError(null);
+        },
+        (err: Error) => {
+          if (!ctl.signal.aborted) setError(err.message);
+        },
+      );
+    }, FIELD_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(id);
+      ctl.abort();
+    };
+  }, [key]); // key identifies req
+  return { field, error };
+}
+
 function drawSelected(ctx: CanvasRenderingContext2D, run: Run, b: number, k: number, tf: Transform, color: string) {
   if (b >= run.batch) return;
   const B = run.batch;
@@ -241,6 +335,21 @@ export function PointsView() {
   const { width, height } = size;
   const tf = useMemo(() => makeTransform(bounds, width, height), [bounds, width, height]);
 
+  const model = metaString(run.meta, "model");
+  const live = state.source === "server" && Boolean(state.health?.live);
+  const canField = live && model !== null && Boolean(state.health?.models.includes(model)) && run.sampleSize === 2;
+  const fieldReq = useMemo<FieldRequest | null>(() => {
+    if (!canField || !state.view.field || width === 0 || height === 0) return null;
+    return {
+      model: model!,
+      t,
+      bounds: fieldBounds(tf.ix(0), tf.ix(width), tf.iy(height), tf.iy(0)),
+      grid: FIELD_GRID,
+    };
+  }, [canField, state.view.field, model, t, tf, width, height]);
+  const { field, error: fieldError } = useVelocityField(fieldReq);
+  const shownField = fieldReq ? field : null;
+
   useEffect(() => {
     const c = canvas.current;
     if (!c || width === 0 || height === 0) return;
@@ -251,6 +360,7 @@ export function PointsView() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     drawAxes(ctx, tf, width, height);
+    if (shownField) drawField(ctx, shownField, tf, width, height);
     for (const e of entries) {
       const active = e.run === run;
       const k = active ? state.step : nearestStep(e.run, t);
@@ -263,7 +373,7 @@ export function PointsView() {
         drawSelected(ctx, e.run, state.selected, k, tf, e.color);
       }
     }
-  }, [entries, run, state.step, state.view, state.selected, tf, t, width, height, dpr]);
+  }, [entries, run, state.step, state.view, state.selected, tf, t, width, height, dpr, shownField]);
 
   const onClick = (ev: MouseEvent<HTMLCanvasElement>) => {
     const rect = ev.currentTarget.getBoundingClientRect();
@@ -301,6 +411,21 @@ export function PointsView() {
             {key === "trails" ? "Trails" : key === "arrows" ? "Velocity" : "Predicted endpoint"}
           </label>
         ))}
+        {canField && (
+          <label className="toggle" title={`Velocity field of ${model} at the current t, arrows of equal length, fainter where slower`}>
+            <input
+              type="checkbox"
+              checked={state.view.field}
+              onChange={(e) => dispatch({ type: "view", key: "field", value: e.target.checked })}
+            />
+            Field
+          </label>
+        )}
+        {fieldReq && fieldError && (
+          <span className="form-error" title={fieldError}>
+            field: {fieldError}
+          </span>
+        )}
       </div>
       <div className="canvas-wrap" ref={wrap}>
         <canvas ref={canvas} style={{ width, height }} onClick={onClick} />
