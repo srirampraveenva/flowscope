@@ -23,12 +23,13 @@ from collections.abc import Iterable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
 from . import __version__
+from .models import LiveModel, load_model
 from .recorder import record, resume
 from .schedules import SCHEDULES, get_schedule
 from .solvers import SOLVERS
@@ -59,25 +60,6 @@ DEFAULT_SOLVER = "heun"
 DEFAULT_STEPS = 20
 DEFAULT_BATCH = 8
 DEFAULT_REFERENCE = {"solver": "rk4", "num_steps": 100}
-
-
-@runtime_checkable
-class LiveModel(Protocol):
-    """A model the server can sample from.
-
-    velocity(x, t) takes x of shape (B, *sample_shape) and a float time and
-    returns an array of the same shape. meta is merged into the metadata of
-    every run recorded from the model, so it can carry data_kind, layout and
-    value_range for the viewer.
-    """
-
-    name: str
-    sample_shape: tuple[int, ...]
-    meta: dict[str, Any]
-
-    def velocity(self, x: np.ndarray, t: float) -> np.ndarray: ...
-
-    def sample_noise(self, batch_size: int, seed: int) -> np.ndarray: ...
 
 
 class ApiError(Exception):
@@ -388,7 +370,10 @@ class Session:
 
     def _model_for_run(self, run: str, trace: Trace) -> LiveModel:
         if not self.live:
-            raise ApiError(409, "the server has no model, start it with --model")
+            raise ApiError(
+                409,
+                "the server has no model, start it with --model NAME or --model module:attribute",
+            )
         name = trace.meta.get("model")
         if not isinstance(name, str):
             raise ApiError(409, f"run {run!r} was not recorded from a model")
@@ -418,7 +403,10 @@ class Session:
         """POST /api/record. Returns {name: trace} for the new run."""
         body = _get_object(body, "request body")
         if not self.live:
-            raise ApiError(409, "the server has no model, start it with --model")
+            raise ApiError(
+                409,
+                "the server has no model, start it with --model NAME or --model module:attribute",
+            )
         model_name = _get_str(body, "model", None)
         if model_name is None:
             if len(self.models) != 1:
@@ -767,23 +755,8 @@ def make_server(
 
 
 def _resolve_models(models: Iterable[LiveModel | str] | None) -> list[LiveModel]:
-    out = []
-    for item in models or ():
-        if isinstance(item, str):
-            model = _toy_model(item)
-            if model is None:
-                toy = toy_module()
-                if toy is None:
-                    raise ValueError(
-                        f"cannot load model {item!r}: flowscope.toy is not available"
-                    )
-                raise ValueError(
-                    f"unknown model {item!r}, expected one of {list(toy.list_models())}"
-                )
-            out.append(model)
-        else:
-            out.append(item)
-    return out
+    """Turn toy names and module:attribute specs into models."""
+    return [load_model(m) if isinstance(m, str) else m for m in models or ()]
 
 
 def serve(

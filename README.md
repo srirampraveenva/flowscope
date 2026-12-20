@@ -71,6 +71,15 @@ velocity.close()
 
 `flip_time=True` is for models trained with t = 1 as noise (SD3, FLUX). `ActivationProbe` stores a layer's output at every step. See `examples/train_toy_flow.py` for a full example that trains a small MLP flow and records it.
 
+### Live editing on your own model
+
+```
+flowscope serve runs.fscope --model mypkg.models:make_model
+flowscope serve --model path/to/models.py:make_model
+```
+
+`--model` takes a toy model name or `module:attribute`, where the attribute is a `LiveModel` or a zero-argument factory that returns one. `flowscope.live_model(velocity, sample_shape, name, meta)` builds one from a velocity function. To branch from runs in a file, the model name must match the `model` entry in their metadata. See `examples/live_model.py`.
+
 ### diffusers
 
 `flowscope.adapters.diffusers.DiffusersFlowRecorder` records a diffusers flow matching pipeline through `callback_on_step_end`. Experimental, only tested against a mocked pipeline so far.

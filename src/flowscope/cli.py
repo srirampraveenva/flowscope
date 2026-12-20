@@ -41,12 +41,13 @@ def _toy() -> Any:
     return toy
 
 
-def _load_model(name: str) -> Any:
-    toy = _toy()
-    names = list(toy.list_models())
-    if name not in names:
-        raise CliError(f"unknown model {name!r}, expected one of {', '.join(names)}")
-    return toy.get_model(name)
+def _load_model(spec: str) -> Any:
+    from .models import ModelLoadError, load_model
+
+    try:
+        return load_model(spec)
+    except ModelLoadError as exc:
+        raise CliError(str(exc)) from None
 
 
 def _load_file(path: str) -> dict[str, Trace]:
@@ -72,6 +73,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
 def _cmd_demo(args: argparse.Namespace) -> int:
     from .server import record_model_run
 
+    _toy()
     model = _load_model(args.model)
     if args.batch_size < 1:
         raise CliError("--batch-size must be at least 1")
@@ -201,7 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.required = True
 
     p = sub.add_parser("demo", help="record a solver comparison on a toy model")
-    p.add_argument("--model", default="gmm:glyphs", help="toy model name")
+    p.add_argument(
+        "--model", default="gmm:glyphs", help="toy model name or module:attribute"
+    )
     p.add_argument("--out", default="flowscope-demo.fscope", help="output file")
     p.add_argument("--seed", type=int, default=0, help="noise seed")
     p.add_argument("--batch-size", type=int, default=8, help="number of samples")
@@ -221,8 +225,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--model",
         action="append",
-        metavar="NAME",
-        help="toy model to attach for live sampling (repeatable)",
+        metavar="SPEC",
+        help=(
+            "model to attach for live sampling, a toy model name or "
+            "module:attribute / file.py:attribute (repeatable)"
+        ),
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)

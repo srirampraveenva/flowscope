@@ -7,7 +7,7 @@ Request bodies are JSON. Errors come back as `{"error": "<message>"}` with one o
 - 400 for a bad request
 - 404 for an unknown run or model, and for GET /api/trace when the server holds no runs
 - 405 for a wrong method
-- 409 for a live request when the server has no model
+- 409 for a live request when the server has no model, or not the model a run came from
 - 413 for a body over 64 MB
 - 500 for anything else
 
