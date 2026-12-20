@@ -3,9 +3,10 @@
 The server holds a Session: an ordered set of named runs and, optionally, the
 models those runs came from. With a model attached it can record new runs,
 branch a run by editing its state at one step, and re-run a run's starting
-noise with other solver settings. The HTTP API is described in
-docs/server-api.md. Trajectories travel as .fscope bytes, everything else
-as JSON.
+noise with other solver settings. It can also measure a run's sensitivity
+to perturbations and evaluate a 2-D model's velocity field on a grid. The
+HTTP API is described in docs/server-api.md. Trajectories travel as .fscope
+bytes, everything else as JSON.
 
 Only the standard library is used, so the server works anywhere flowscope
 is installed. It is meant for a single user on localhost.
@@ -29,6 +30,7 @@ from urllib.parse import unquote, urlsplit
 import numpy as np
 
 from . import __version__
+from .diagnostics import sensitivity
 from .models import LiveModel, load_model
 from .recorder import record, resume
 from .schedules import SCHEDULES, get_schedule
@@ -47,6 +49,9 @@ __all__ = [
     "MAX_BODY_BYTES",
     "MAX_STEPS",
     "MAX_BATCH",
+    "MAX_SENSITIVITY_STEPS",
+    "MAX_SENSITIVITY_WORK",
+    "MAX_FIELD_GRID",
 ]
 
 VIEWER_DIR = Path(__file__).resolve().parent / "_viewer"
@@ -54,6 +59,12 @@ MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_STEPS = 1000
 MAX_BATCH = 256
 MAX_COMPARE_CONFIGS = 16
+# Sensitivity re-runs the tail of a run once per chosen step. Work counts
+# velocity evaluations times batch size times sample size.
+MAX_SENSITIVITY_STEPS = 50
+MAX_SENSITIVITY_WORK = 200_000_000
+MAX_FIELD_GRID = 64
+DEFAULT_FIELD_GRID = 24
 STORE_DTYPE = np.float32
 
 DEFAULT_SOLVER = "heun"
@@ -402,19 +413,7 @@ class Session:
     def record_run(self, body: Any) -> dict[str, Trace]:
         """POST /api/record. Returns {name: trace} for the new run."""
         body = _get_object(body, "request body")
-        if not self.live:
-            raise ApiError(
-                409,
-                "the server has no model, start it with --model NAME or --model module:attribute",
-            )
-        model_name = _get_str(body, "model", None)
-        if model_name is None:
-            if len(self.models) != 1:
-                raise ApiError(400, f"model is required, one of {list(self.models)}")
-            model_name = next(iter(self.models))
-        model = self.models.get(model_name)
-        if model is None:
-            raise ApiError(404, f"unknown model {model_name!r}")
+        model = self._model_by_name(_get_str(body, "model", None))
 
         solver = _check_solver(_get_str(body, "solver", DEFAULT_SOLVER))
         num_steps = _get_int(body, "num_steps", DEFAULT_STEPS, 1, MAX_STEPS)
@@ -473,7 +472,8 @@ class Session:
     def compare_run(self, body: Any) -> dict[str, Trace]:
         """POST /api/compare. Returns the original, the config runs and the reference.
 
-        Compare runs are returned but not kept in the session.
+        The config runs and the reference are kept in the session under unique
+        names, so they can be branched like any other run.
         """
         body = _get_object(body, "request body")
         run = body.get("run")
@@ -516,7 +516,7 @@ class Session:
 
         x0 = original.xs[0]
         has_seed = "seed" in original.meta
-        out: dict[str, Trace] = {run: original}
+        results: list[tuple[str, Trace]] = []
         for fixed_name, plan in plans:
             meta: dict[str, Any] = {"compare_group": run}
             if has_seed:
@@ -529,8 +529,139 @@ class Session:
             if not has_seed:
                 trace.meta.pop("seed", None)
             name = fixed_name or f"{plan['solver']}-{plan['num_steps']}"
-            out[self._unique(name, out)] = trace
+            results.append((name, trace))
+
+        # Store only once every run has finished, so a failed config keeps none.
+        out: dict[str, Trace] = {run: original}
+        for name, trace in results:
+            out[self.add_run(name, trace)] = trace
         return out
+
+    def sensitivity_run(self, body: Any) -> dict[str, Any]:
+        """POST /api/sensitivity. Returns per-step sensitivity of a run as JSON."""
+        body = _get_object(body, "request body")
+        run = body.get("run")
+        trace = self.get_run(run)
+        model = self._model_for_run(run, trace)
+        scale = _get_number(body, "scale", 0.05)
+        if scale <= 0:
+            raise ApiError(400, "scale must be positive")
+        seed = _get_int(body, "seed", 0, 0, 2**32 - 1)
+        s = trace.num_steps
+        steps_value = body.get("steps")
+        if steps_value is None:
+            steps = _spread(s, MAX_SENSITIVITY_STEPS)
+        else:
+            if not isinstance(steps_value, list) or not all(
+                isinstance(k, int) and not isinstance(k, bool) for k in steps_value
+            ):
+                raise ApiError(400, "steps must be a list of integers or null")
+            if not steps_value:
+                raise ApiError(400, "steps must not be empty")
+            if len(steps_value) > MAX_SENSITIVITY_STEPS:
+                raise ApiError(400, f"at most {MAX_SENSITIVITY_STEPS} steps")
+            if any(not 0 <= k < s for k in steps_value):
+                raise ApiError(400, f"steps must lie in [0, {s - 1}]")
+            steps = sorted(set(steps_value))
+
+        tail_nfe = np.cumsum(trace.nfe[::-1])[::-1]
+        per_eval = trace.batch_size * int(np.prod(trace.sample_shape, dtype=np.int64))
+        work = int(sum(int(tail_nfe[k]) for k in steps)) * per_eval
+        if work > MAX_SENSITIVITY_WORK:
+            raise ApiError(
+                400,
+                f"sensitivity of run {run!r} needs about {work:.3g} element "
+                f"evaluations, the limit is {MAX_SENSITIVITY_WORK:.3g}, pass fewer steps",
+            )
+
+        work_trace = _with_dtype(trace, np.float64)
+        try:
+            values = sensitivity(model.velocity, work_trace, scale, seed, steps)
+        except FloatingPointError as exc:
+            raise ApiError(400, f"sampling diverged: {exc}") from None
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {
+            "run": run,
+            "t": [float(trace.ts[k]) for k in steps],
+            "steps": steps,
+            "mean": [_clean(v) for v in values.mean(axis=1)],
+            "per_sample": [[_clean(v) for v in row] for row in values],
+        }
+
+    def velocity_field(self, body: Any) -> dict[str, Any]:
+        """POST /api/field. Evaluates a 2-D model's velocity on a regular grid."""
+        body = _get_object(body, "request body")
+        model = self._model_by_name(_get_str(body, "model", None))
+        if tuple(model.sample_shape) != (2,):
+            raise ApiError(
+                400,
+                f"model {model.name!r} has sample shape {list(model.sample_shape)}, "
+                "the field needs [2]",
+            )
+        t = _get_number(body, "t", None)
+        if not 0.0 <= t <= 1.0:
+            raise ApiError(400, "t must lie in [0, 1]")
+        bounds = body.get("bounds")
+        if not isinstance(bounds, list) or len(bounds) != 4:
+            raise ApiError(400, "bounds must be [xmin, xmax, ymin, ymax]")
+        xmin, xmax, ymin, ymax = (
+            _get_number({"bounds": b}, "bounds", None) for b in bounds
+        )
+        if not (xmin < xmax and ymin < ymax):
+            raise ApiError(400, "bounds must have xmin < xmax and ymin < ymax")
+        grid = _get_int(body, "grid", DEFAULT_FIELD_GRID, 2, MAX_FIELD_GRID)
+
+        gx, gy = np.meshgrid(
+            np.linspace(xmin, xmax, grid), np.linspace(ymin, ymax, grid)
+        )
+        points = np.stack([gx.ravel(), gy.ravel()], axis=1)
+        try:
+            v = np.asarray(model.velocity(points, t), dtype=np.float64)
+        except FloatingPointError as exc:
+            raise ApiError(400, f"velocity diverged: {exc}") from None
+        if v.shape != points.shape:
+            raise ApiError(
+                500,
+                f"velocity returned shape {list(v.shape)}, expected {list(points.shape)}",
+            )
+        u = v[:, 0].reshape(grid, grid)
+        w = v[:, 1].reshape(grid, grid)
+        return {
+            "t": t,
+            "bounds": [xmin, xmax, ymin, ymax],
+            "grid": grid,
+            "u": [[_clean(a) for a in row] for row in u],
+            "v": [[_clean(a) for a in row] for row in w],
+        }
+
+    def _model_by_name(self, name: str | None) -> LiveModel:
+        if not self.live:
+            raise ApiError(
+                409,
+                "the server has no model, start it with --model NAME or --model module:attribute",
+            )
+        if name is None:
+            if len(self.models) != 1:
+                raise ApiError(400, f"model is required, one of {list(self.models)}")
+            name = next(iter(self.models))
+        model = self.models.get(name)
+        if model is None:
+            raise ApiError(404, f"unknown model {name!r}")
+        return model
+
+
+def _clean(x: Any) -> float | None:
+    x = float(x)
+    return x if math.isfinite(x) else None
+
+
+def _spread(n: int, limit: int) -> list[int]:
+    """Up to limit indices in [0, n), evenly spread and always including 0 and n - 1."""
+    if n <= limit:
+        return list(range(n))
+    idx = np.unique(np.linspace(0, n - 1, limit).round().astype(int))
+    return [int(i) for i in idx]
 
 
 def _run(fn: Any) -> Trace:
@@ -677,7 +808,11 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/branch": session.branch_run,
             "/api/compare": session.compare_run,
         }
-        if path not in gets and path not in posts:
+        json_posts = {
+            "/api/sensitivity": session.sensitivity_run,
+            "/api/field": session.velocity_field,
+        }
+        if path not in gets and path not in posts and path not in json_posts:
             raise ApiError(404, f"unknown endpoint {path}")
         if (method == "GET") != (path in gets):
             raise ApiError(405, f"method {method} not allowed on {path}")
@@ -688,6 +823,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not runs:
                 raise ApiError(404, "the server holds no runs")
             self._traces(runs)
+        elif path in json_posts:
+            self._json(200, json_posts[path](self._read_json()))
         else:
             self._traces(posts[path](self._read_json()))
 

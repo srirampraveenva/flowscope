@@ -14,9 +14,11 @@ from typing import Any
 import numpy as np
 import pytest
 
-from flowscope import __version__, record
+from flowscope import __version__, record, server
+from flowscope import diagnostics as dg
 from flowscope.server import (
     MAX_BODY_BYTES,
+    MAX_SENSITIVITY_STEPS,
     ApiError,
     LiveModel,
     Session,
@@ -332,8 +334,28 @@ def test_compare(session: Session, base: Trace, model: FakeModel) -> None:
     assert out["reference"].meta["solver"] == "rk4"
     # Same settings as the original reproduce it exactly.
     np.testing.assert_array_equal(out["heun-6"].xs, base.xs)
-    # Compare results are not kept in the session.
-    assert list(session.runs) == ["base"]
+    # Compare results are kept under the names they were returned with.
+    assert list(session.runs) == list(out)
+    assert session.runs["euler-10-2"] is out["euler-10-2"]
+    # A second compare gets fresh names, and its runs can be branched.
+    again = session.compare_run(
+        {"run": "base", "configs": [{"solver": "euler", "num_steps": 10}]}
+    )
+    assert list(again) == ["base", "euler-10-3", "reference-2"]
+    edit = {"kind": "noise", "scale": 0.1}
+    branched = session.branch_run({"run": "euler-10-3", "step": 2, "edit": edit})
+    assert list(branched) == ["euler-10-3@2"]
+
+
+def test_compare_failure_keeps_nothing(session: Session, base: Trace) -> None:
+    class Exploding(FakeModel):
+        def velocity(self, x: np.ndarray, t: float) -> np.ndarray:
+            return np.full_like(x, np.inf)
+
+    s = Session(runs={"base": base}, models=[Exploding()])
+    body = {"run": "base", "configs": [{"solver": "euler", "num_steps": 2}]}
+    assert _status(s.compare_run, body) == 400
+    assert list(s.runs) == ["base"]
 
 
 def test_compare_default_reference(session: Session, base: Trace) -> None:
@@ -359,6 +381,106 @@ def test_compare_errors(session: Session, base: Trace) -> None:
     ]
     for body in bad:
         assert _status(session.compare_run, body) == 400, body
+
+
+def test_sensitivity(session: Session, base: Trace) -> None:
+    out = session.sensitivity_run({"run": "base"})
+    assert out["run"] == "base"
+    assert out["steps"] == list(range(base.num_steps))
+    np.testing.assert_allclose(out["t"], base.ts[:-1])
+    assert len(out["per_sample"]) == base.num_steps
+    assert all(len(row) == base.batch_size for row in out["per_sample"])
+    np.testing.assert_allclose(out["mean"], np.mean(out["per_sample"], axis=1))
+    assert all(v > 0 for v in out["mean"])
+    # Matches the library function on the float64 trace.
+    model = session.models["fake"]
+    expected = dg.sensitivity(model.velocity, base, 0.05, 0)
+    np.testing.assert_allclose(out["per_sample"], expected, rtol=1e-3)
+    json.dumps(out)
+
+    sub = session.sensitivity_run(
+        {"run": "base", "steps": [4, 0, 4], "scale": 0.1, "seed": 3}
+    )
+    assert sub["steps"] == [0, 4]
+    assert len(sub["per_sample"]) == 2
+
+
+def test_sensitivity_subsamples_long_runs(session: Session) -> None:
+    session.record_run({"solver": "euler", "num_steps": 120, "name": "long"})
+    out = session.sensitivity_run({"run": "long"})
+    assert len(out["steps"]) == MAX_SENSITIVITY_STEPS
+    assert out["steps"][0] == 0 and out["steps"][-1] == 119
+
+
+def test_sensitivity_errors(session: Session, base: Trace) -> None:
+    assert _status(session.sensitivity_run, {"run": "nope"}) == 404
+    assert _status(Session(runs={"base": base}).sensitivity_run, {"run": "base"}) == 409
+    bad = [
+        {"run": "base", "scale": 0},
+        {"run": "base", "scale": -1},
+        {"run": "base", "scale": "x"},
+        {"run": "base", "seed": -1},
+        {"run": "base", "steps": []},
+        {"run": "base", "steps": [6]},
+        {"run": "base", "steps": [-1]},
+        {"run": "base", "steps": [0.5]},
+        {"run": "base", "steps": 3},
+        {"run": "base", "steps": list(range(6)) * 9},
+    ]
+    for body in bad:
+        assert _status(session.sensitivity_run, body) == 400, body
+
+
+def test_sensitivity_work_cap(
+    session: Session, base: Trace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "MAX_SENSITIVITY_WORK", 100)
+    assert _status(session.sensitivity_run, {"run": "base"}) == 400
+    assert session.sensitivity_run({"run": "base", "steps": [5]})["steps"] == [5]
+
+
+class PlaneModel(FakeModel):
+    """Rotation field in the plane: v = (-y, x) * (1 + t)."""
+
+    def __init__(self) -> None:
+        super().__init__("plane", (2,))
+
+    def velocity(self, x: np.ndarray, t: float) -> np.ndarray:
+        return np.stack([-x[:, 1], x[:, 0]], axis=1) * (1 + t)
+
+
+def test_velocity_field() -> None:
+    s = Session(models=[PlaneModel()])
+    out = s.velocity_field({"t": 0.5, "bounds": [-1, 1, -2, 2], "grid": 3})
+    assert out["t"] == 0.5 and out["grid"] == 3
+    assert out["bounds"] == [-1, 1, -2, 2]
+    # Rows run over y, columns over x.
+    np.testing.assert_allclose(out["u"], [[3, 3, 3], [0, 0, 0], [-3, -3, -3]])
+    np.testing.assert_allclose(out["v"], [[-1.5, 0, 1.5]] * 3)
+    default = s.velocity_field({"model": "plane", "t": 0, "bounds": [0, 1, 0, 1]})
+    assert default["grid"] == 24 and len(default["u"]) == 24
+    json.dumps(out)
+
+
+def test_velocity_field_errors(session: Session) -> None:
+    assert _status(Session().velocity_field, {"t": 0.5}) == 409
+    s = Session(models=[PlaneModel(), FakeModel()])
+    ok = {"model": "plane", "t": 0.5, "bounds": [-1, 1, -1, 1]}
+    assert _status(s.velocity_field, {**ok, "model": "nope"}) == 404
+    bad = [
+        {k: v for k, v in ok.items() if k != "model"},
+        {**ok, "model": "fake"},
+        {**ok, "t": 1.5},
+        {**ok, "t": None},
+        {**ok, "bounds": [0, 0, 0, 1]},
+        {**ok, "bounds": [0, 1, 0]},
+        {**ok, "bounds": [0, 1, 0, "x"]},
+        {**ok, "bounds": None},
+        {**ok, "grid": 1},
+        {**ok, "grid": 65},
+    ]
+    for body in bad:
+        assert _status(s.velocity_field, body) == 400, body
 
 
 def test_diverging_model_gives_400() -> None:
@@ -499,10 +621,37 @@ def test_http_record_trace_branch_compare(client: Client) -> None:
     assert status == 200
     assert list(from_bytes(body)) == ["euler-4", "rk4-2", "reference"]
 
+    held = ["euler-4", "euler-4@1", "rk4-2", "reference"]
     status, _, body = client.get("/api/trace")
     assert status == 200
-    assert list(from_bytes(body)) == ["euler-4", "euler-4@1"]
-    assert _json(client.get("/api/health"))["runs"] == ["euler-4", "euler-4@1"]
+    assert list(from_bytes(body)) == held
+    assert _json(client.get("/api/health"))["runs"] == held
+
+
+def test_http_sensitivity_and_field(viewer_dir: Path) -> None:
+    s = Session(models=[PlaneModel()])
+    s.record_run({"solver": "euler", "num_steps": 4, "batch_size": 3, "name": "p"})
+    for client in _start(s, viewer_dir):
+        status, headers, body = client.post(
+            "/api/sensitivity", {"run": "p", "scale": 0.1}
+        )
+        assert status == 200
+        assert headers["Content-Type"] == "application/json"
+        out = json.loads(body)
+        assert out["steps"] == [0, 1, 2, 3]
+        assert len(out["per_sample"][0]) == 3
+        assert client.post("/api/sensitivity", {"run": "nope"})[0] == 404
+        assert client.post("/api/sensitivity", {"run": "p", "scale": 0})[0] == 400
+
+        status, headers, body = client.post(
+            "/api/field", {"t": 0.25, "bounds": [-1, 1, -1, 1], "grid": 5}
+        )
+        assert status == 200
+        assert headers["Content-Type"] == "application/json"
+        field = json.loads(body)
+        assert len(field["u"]) == 5 and len(field["v"][0]) == 5
+        assert client.post("/api/field", {"t": 0.25, "grid": 5})[0] == 400
+        assert client.get("/api/field")[0] == 405
 
 
 def test_http_errors(client: Client) -> None:
@@ -533,6 +682,8 @@ def test_http_no_model_409(viewer_dir: Path) -> None:
             == 409
         )
         assert client.post("/api/compare", {"run": "main"})[0] == 409
+        assert client.post("/api/sensitivity", {"run": "main"})[0] == 409
+        assert client.post("/api/field", {"t": 0.5})[0] == 409
         status, _, body = client.get("/api/trace")
         assert status == 200 and list(from_bytes(body)) == ["main"]
         assert _json(client.get("/api/health"))["live"] is False
