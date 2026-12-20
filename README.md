@@ -1,10 +1,12 @@
 # flowscope
 
-flowscope is a step-through debugger for flow matching and rectified flow samplers. It records every solver step of a sampling run to a file, and a web viewer lets you scrub through the trajectory, look at the velocity field and the predicted final sample at each step, compare solvers and step counts against a reference, and edit the state at any step to see how the output changes.
+Debugger and visualizer for flow matching / rectified flow samplers.
 
-![Glyph images at step 3 of 8, with the predicted final sample already settled](docs/images/glyphs.png)
+Records every solver step of a sampling run to a `.fscope` file. The viewer steps through the trajectory and shows the state, velocity and predicted final sample at each step, compares solvers and step counts against a reference run, and can re-run sampling from an edited state.
 
-Sampling a flow model is an ODE solve from noise at t = 0 to data at t = 1, so a run is a trajectory you can inspect step by step. flowscope records it in a form you can replay. A cluster job writes a `.fscope` file, and you open it on your laptop. When the model is small enough to run locally, the viewer can also re-run it live from an edited step.
+Recording and viewing are separate, so a cluster job can write the file and the viewer can open it on a laptop.
+
+![Glyph images at step 3 of 8](docs/images/glyphs.png)
 
 ## Install
 
@@ -15,7 +17,7 @@ pip install -e ".[dev]"
 cd viewer && npm install && npm run build && cd ..
 ```
 
-The Python package needs only numpy. The torch adapter needs `pip install -e ".[torch]"`. The viewer build step writes the web app into the package so `flowscope serve` can host it.
+The core package depends only on numpy. Use `".[torch]"` for the torch adapter. `npm run build` puts the viewer inside the Python package so `flowscope serve` can host it.
 
 ## Quick start
 
@@ -25,22 +27,25 @@ flowscope info flowscope-demo.fscope
 flowscope serve flowscope-demo.fscope
 ```
 
-`demo` samples the same starting noise with euler at 8 and 32 steps, heun at 8, rk4 at 8 and an rk4 reference at 200 steps, and writes all five runs to one file. `info` prints a per-step report. `serve` opens the viewer, and because the demo runs come from a built-in model, live editing works straight away.
+`demo` samples the same noise with euler (8 and 32 steps), heun (8), rk4 (8) and an rk4 reference (200), and writes all five runs to one file. `info` prints a per-step report. `serve` opens the viewer with live editing enabled.
 
-The built-in models are Gaussian mixtures, so their velocity field is exact and needs no training or GPU. `flowscope models` lists them: four 2-D point sets (`eight_gaussians`, `two_moons`, `checkerboard`, `spiral`) and 16x16 glyph images in grayscale and RGB.
+Built-in models (`flowscope models`) are Gaussian mixtures with closed-form velocity fields, so no training or GPU is needed:
 
-![Eight Gaussians at t = 0.5 with trails, velocity arrows and predicted endpoints](docs/images/points.png)
+- 2-D: `eight_gaussians`, `two_moons`, `checkerboard`, `spiral`
+- 16x16 images: `glyphs` (grayscale), `glyphs_rgb`
 
-## Recording your own model
+![Eight Gaussians at t = 0.5 with trails, velocities and predicted endpoints](docs/images/points.png)
 
-A velocity function takes a batch `x` of shape `(B, *D)` and a time `t`, and returns an array of the same shape.
+## Recording a model
+
+Any function `velocity(x, t)` that maps a batch of shape `(B, *D)` to the same shape works.
 
 ```python
 import numpy as np
 import flowscope
 
 def velocity(x, t):
-    ...  # your model
+    ...
 
 x0 = np.random.default_rng(0).standard_normal((8, 4, 32, 32)).astype(np.float32)
 trace = flowscope.record(
@@ -51,7 +56,9 @@ trace = flowscope.record(
 trace.save("run.fscope")
 ```
 
-For a PyTorch network, wrap it with `TorchVelocity`. Models trained with t = 1 as noise (SD3 and FLUX use this convention) need `flip_time=True`. `ActivationProbe` records a hidden layer's output at every step next to the trajectory.
+Solvers: `euler`, `midpoint`, `heun`, `rk4`. Schedules: `uniform`, `shifted`, `cosine`. Multiple runs go in one file with `flowscope.save_traces(path, {"euler-20": a, "heun-10": b})`.
+
+### PyTorch
 
 ```python
 from flowscope.adapters.torch import TorchVelocity, ActivationProbe
@@ -62,43 +69,48 @@ trace = flowscope.record(velocity, x0, solver="euler", num_steps=28, probes={"bl
 velocity.close()
 ```
 
-`flowscope.adapters.diffusers.DiffusersFlowRecorder` records a diffusers flow matching pipeline through its step callback. It is experimental and I have only tested it against a mocked pipeline so far.
+`flip_time=True` is for models trained with t = 1 as noise (SD3, FLUX). `ActivationProbe` stores a layer's output at every step. See `examples/train_toy_flow.py` for a full example that trains a small MLP flow and records it.
 
-To keep several runs in one file, use `flowscope.save_traces("runs.fscope", {"euler-20": a, "heun-10": b})`. `examples/train_toy_flow.py` trains a small MLP flow with torch and records it.
+### diffusers
 
-## What the viewer shows
+`flowscope.adapters.diffusers.DiffusersFlowRecorder` records a diffusers flow matching pipeline through `callback_on_step_end`. Experimental, only tested against a mocked pipeline so far.
 
-- The state at each step, as a scatter plot for 2-D data or an image grid otherwise, with trails, velocity arrows and the predicted endpoint `x1_hat = x_t + (1 - t) v`.
-- Per-step charts of velocity norm, cosine between consecutive velocities, how far the predicted endpoint still is from the final sample, and how much it moves per step.
-- A compare table with NFE, straightness and RMS error of each run against the reference run.
-- Live editing through the server: add noise to the state at the current step or scale it, optionally only inside a brush mask on an image, re-run the rest of the trajectory and compare the branch with its parent.
+## Viewer
 
-The same metrics are available in Python from `flowscope.diagnostics`, together with `sensitivity`, which perturbs the state at each step and measures how much the final sample changes.
+- Main view: scatter plot for 2-D data (trails, velocity arrows, predicted endpoint `x1_hat = x_t + (1 - t) v`), image grid otherwise (`x_t`, `x1_hat`, `|v|`)
+- Plots over t: velocity norm, cosine between consecutive velocities, distance from `x1_hat` to the final sample, change in `x1_hat` per step
+- Compare table: NFE, straightness and RMS error against the reference run
+- Live mode (`flowscope serve` with a model): add noise to or scale the state at the current step, optionally inside a painted mask, and re-run from there. The branch is added as a new run with a diff against its parent.
+
+The same metrics are available in `flowscope.diagnostics`, plus `sensitivity`, which perturbs the state at each step and measures the change in the final sample.
 
 ## Conventions
 
-t runs from 0 (noise) to 1 (data) along `x_t = (1 - t) x0 + t x1`, so the target velocity is `x1 - x0`. Adapters convert models that use the reverse direction. The file format is described in [docs/trace-format.md](docs/trace-format.md) and the live server in [docs/server-api.md](docs/server-api.md).
+t goes from 0 (noise) to 1 (data), `x_t = (1 - t) x0 + t x1`, target velocity `x1 - x0`. Models trained in the other direction are converted in the adapters.
+
+- File format: [docs/trace-format.md](docs/trace-format.md)
+- Server API: [docs/server-api.md](docs/server-api.md)
 
 ## Layout
 
 ```
 src/flowscope/    recorder, solvers, schedules, trace format, diagnostics, server, CLI
-  toy/            exact Gaussian mixture models
+  toy/            Gaussian mixture models with exact velocities
   adapters/       torch and diffusers
-viewer/           React and TypeScript web app
+viewer/           React + TypeScript web app
 tests/            pytest suite
 examples/         training and recording examples
 docs/             file format and server API
 ```
 
-Run the tests with `pytest` in the repository root and `npm test` in `viewer/`.
+Tests: `pytest` in the root, `npm test` in `viewer/`.
 
-## Next
+## Roadmap
 
-- Record and decode previews for latent models such as SD3 and FLUX on real weights
-- Probes for attention maps in transformer velocity networks
-- A static build of the viewer on GitHub Pages with example traces
-- Other model families that sample by solving an ODE or SDE, starting with diffusion samplers
+- SD3 / FLUX on real weights with decoded `x1_hat` previews
+- Attention map probes for transformer velocity networks
+- Static viewer on GitHub Pages with example traces
+- Diffusion samplers and other ODE/SDE-based models
 
 ## License
 

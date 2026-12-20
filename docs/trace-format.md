@@ -1,31 +1,31 @@
 # Trace file format (.fscope)
 
-A `.fscope` file is a numpy `.npz` archive, a zip file with one `.npy` member per array. Files written by `save_traces` use deflate compression. Readers must not unpickle anything, so every member is a plain numeric array.
+A `.fscope` file is a numpy `.npz` archive, so it is a zip file with one `.npy` member per array. `save_traces` compresses it with deflate. Every member is a plain numeric array, and readers never unpickle anything.
 
 ## Members
 
-- `manifest.json.npy` holds the manifest as a 1-D `uint8` array of UTF-8 JSON bytes.
-- `<run>/ts.npy`, `<run>/xs.npy`, `<run>/vs.npy` and `<run>/nfe.npy` hold the trajectory of each run.
-- `<run>/stage_ts.npy` and `<run>/stage_vs.npy` are present when the run recorded solver stages.
-- `<run>/extras.<name>.npy` holds the output of probe `<name>`, one entry per step.
+- `manifest.json.npy` is the manifest, stored as a 1-D `uint8` array of UTF-8 JSON bytes
+- `<run>/ts.npy`, `<run>/xs.npy`, `<run>/vs.npy` and `<run>/nfe.npy` are the trajectory of each run
+- `<run>/stage_ts.npy` and `<run>/stage_vs.npy` exist only if the run recorded solver stages
+- `<run>/extras.<name>.npy` is the output of probe `<name>`, one entry per step
 
-Run names never contain `/`.
+Run names can't contain `/`.
 
 ## Arrays
 
-With S solver steps, batch size B and per-sample shape D:
+S is the number of solver steps, B the batch size and D the shape of one sample.
 
 | field | shape | dtype | meaning |
 | --- | --- | --- | --- |
 | ts | (S+1,) | float64 | times, strictly increasing from 0 (noise) to 1 (data) |
 | xs | (S+1, B, *D) | float32 or float64 | state at each time |
-| vs | (S, B, *D) | as xs | velocity at (xs[k], ts[k]) |
-| nfe | (S,) | int64 | velocity evaluations used by step k |
-| stage_ts | (S, K) | float64 | time of every solver stage |
-| stage_vs | (S, K, B, *D) | as xs | velocity at every solver stage |
-| extras.name | (S, ...) | any numeric | per-step probe output |
+| vs | (S, B, *D) | same as xs | velocity at (xs[k], ts[k]) |
+| nfe | (S,) | int64 | velocity evaluations in step k |
+| stage_ts | (S, K) | float64 | time of each solver stage |
+| stage_vs | (S, K, B, *D) | same as xs | velocity at each solver stage |
+| extras.name | (S, ...) | any numeric | probe output per step |
 
-Derived quantities are computed by readers and not stored:
+Two quantities are not stored because readers can compute them:
 
 - predicted endpoint `x1_hat[k] = xs[k] + (1 - ts[k]) * vs[k]`
 - predicted noise `x0_hat[k] = xs[k] - ts[k] * vs[k]`
@@ -51,16 +51,16 @@ Derived quantities are computed by readers and not stored:
 }
 ```
 
-Runs appear in the order they were saved. Readers reject files whose `version` is newer than they support.
+Runs are listed in the order they were saved. A reader rejects a file with a `version` newer than it supports.
 
-## Metadata keys the viewer understands
+## Metadata keys the viewer reads
 
-All keys are optional.
+All of them are optional.
 
-- `data_kind`: `"points"` for 2-D point clouds, `"image"` for images, `"vector"` for anything else. Without it the viewer guesses from `sample_shape`: `[2]` is points, two or three dimensions is an image, anything else is a vector.
-- `layout`: `"HW"`, `"CHW"` or `"HWC"` for images. Default `"CHW"` for three dimensions.
-- `value_range`: `[lo, hi]` used to map image values to pixels. Default `[-1, 1]`.
-- `model`: the model name, used by the live server to re-run the run.
-- `seed`: the seed used to draw the starting noise.
-- `solver`, `solver_order`, `schedule`, `schedule_kwargs`, `num_steps`: written by `record`.
-- `branched_from_step`, `edited`: written by `resume` and `branch`.
+- `data_kind` is `"points"` for 2-D points, `"image"` for images and `"vector"` for everything else. Without it the viewer goes by `sample_shape`: `[2]` is points, two or three dimensions is an image, anything else is a vector.
+- `layout` is `"HW"`, `"CHW"` or `"HWC"` for images, with `"CHW"` as the default for three dimensions.
+- `value_range` is the `[lo, hi]` range mapped to pixel values, `[-1, 1]` by default.
+- `model` is the model name. The live server uses it to re-run the run.
+- `seed` is the seed for the starting noise.
+- `solver`, `solver_order`, `schedule`, `schedule_kwargs` and `num_steps` come from `record`.
+- `branched_from_step` and `edited` come from `resume` and `branch`.
