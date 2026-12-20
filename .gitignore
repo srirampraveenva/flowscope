@@ -8,5 +8,7 @@ dist/
 build/
 *.fscope
 !examples/data/*.fscope
+!viewer/test/fixtures/*.fscope
 viewer/node_modules/
 viewer/dist/
+src/flowscope/_viewer/
