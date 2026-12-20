@@ -64,3 +64,7 @@ All of them are optional.
 - `seed` is the seed for the starting noise.
 - `solver`, `solver_order`, `schedule`, `schedule_kwargs` and `num_steps` come from `record`.
 - `branched_from_step` and `edited` come from `resume` and `branch`.
+
+## Extras the viewer reads
+
+- `preview`: decoded images of `x1_hat`, uint8 with shape (S, B, H, W, C) and C of 1 or 3. Image runs show it as a "decoded" row. At the final state the viewer shows the last step's preview.

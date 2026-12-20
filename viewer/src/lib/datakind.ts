@@ -148,3 +148,36 @@ export function maxOf(a: ArrayLike<number>): number {
   for (let i = 0; i < a.length; i++) if (a[i] > m) m = a[i];
   return m;
 }
+
+/** Decoded images stored by a probe as extras.preview, uint8 with shape (S, B, H, W, C), C 1 or 3. */
+export interface Preview {
+  width: number;
+  height: number;
+  channels: number;
+  data: Uint8Array;
+}
+
+export function previewOf(run: Pick<Run, "extras" | "steps" | "batch">): Preview | null {
+  const a = run.extras["preview"];
+  if (!a || a.dtype !== "|u1" || !(a.data instanceof Uint8Array)) return null;
+  const s = a.shape;
+  if (s.length !== 5 || s[0] !== run.steps || s[1] !== run.batch) return null;
+  if (s[4] !== 1 && s[4] !== 3) return null;
+  return { height: s[2], width: s[3], channels: s[4], data: a.data };
+}
+
+/** RGBA pixels of the preview at step k for sample b. The last state shows the last step's preview. */
+export function previewRGBA(p: Preview, steps: number, batch: number, k: number, b: number): Uint8ClampedArray {
+  const step = Math.min(k, steps - 1);
+  const n = p.width * p.height;
+  const base = (step * batch + b) * n * p.channels;
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
+    const q = base + i * p.channels;
+    out[i * 4] = p.data[q];
+    out[i * 4 + 1] = p.data[q + (p.channels === 3 ? 1 : 0)];
+    out[i * 4 + 2] = p.data[q + (p.channels === 3 ? 2 : 0)];
+    out[i * 4 + 3] = 255;
+  }
+  return out;
+}

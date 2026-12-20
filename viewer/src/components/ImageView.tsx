@@ -4,6 +4,8 @@ import { useSize } from "../hooks";
 import {
   heatmapRGBA,
   imageGeometry,
+  previewOf,
+  previewRGBA,
   pixelIndex,
   pixelMagnitude,
   toRGBA,
@@ -22,6 +24,9 @@ interface Row {
   label: string;
   hint?: string;
   cells: Uint8ClampedArray[];
+  /** Pixel size of the cells when it differs from the state's, as for decoded previews. */
+  width?: number;
+  height?: number;
 }
 
 /** Run to diff against: the parent of a branch, else the reference of a compare group. */
@@ -80,6 +85,18 @@ function buildRows(run: Run, k: number, g: ImageGeometry, cols: number, diff: Ru
     { label: "x_t", cells: xt },
     { label: "x1_hat", hint: "predicted final", cells: x1 },
   ];
+  const preview = previewOf(run);
+  if (preview) {
+    const cells = [];
+    for (let b = 0; b < cols; b++) cells.push(previewRGBA(preview, run.steps, run.batch, k, b));
+    rows.push({
+      label: "decoded",
+      hint: last ? "x1_hat of the last step" : "x1_hat, decoded",
+      cells,
+      width: preview.width,
+      height: preview.height,
+    });
+  }
   if (!last) rows.push({ label: "|v|", hint: `0 to ${vmax.toPrecision(3)}`, cells: vh });
   if (diff) rows.push({ label: "|x_t - " + diff.name + "|", hint: `0 to ${dmax}`, cells: dh });
   return rows;
@@ -128,8 +145,8 @@ export function ImageView() {
                     <td key={b}>
                       <ImageCell
                         rgba={rgba}
-                        width={g.width}
-                        height={g.height}
+                        width={row.width ?? g.width}
+                        height={row.height ?? g.height}
                         size={cell}
                         title={`sample ${b}`}
                         onClick={() => dispatch({ type: "select", sample: b })}
@@ -183,7 +200,12 @@ function FocusView({ run, rows, b, g, width }: { run: Run; rows: Row[]; b: numbe
         {rows.map((row, i) => (
           <figure key={row.label}>
             <div className="focus-cell" style={{ width: big }}>
-              <ImageCell rgba={row.cells[b]} width={g.width} height={g.height} size={big} />
+              <ImageCell
+                rgba={row.cells[b]}
+                width={row.width ?? g.width}
+                height={row.height ?? g.height}
+                size={big}
+              />
               {i === 0 && brushing && <BrushCanvas g={g} size={big} />}
             </div>
             <figcaption>
