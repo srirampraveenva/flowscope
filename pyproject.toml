@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flowscope"
+version = "0.1.0"
+description = "Step-through debugger and visualizer for flow matching samplers"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Sriram Praveen Vaidya Arun" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+
+[project.optional-dependencies]
+torch = ["torch>=2.1"]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+flowscope = "flowscope.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flowscope"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["viewer/node_modules", "viewer/dist"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
