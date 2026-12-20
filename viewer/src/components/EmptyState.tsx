@@ -1,8 +1,11 @@
+import { ExamplePicker } from "./ExamplePicker";
+
 export function EmptyState({ loading }: { loading: boolean }) {
   if (loading) return <section className="empty-state">Looking for a flowscope server...</section>;
   return (
     <section className="empty-state">
       <h1>No trace loaded</h1>
+      <ExamplePicker />
       <p>
         Drop a <code>.fscope</code> file anywhere on this page, or use <strong>Open file</strong> above.
       </p>

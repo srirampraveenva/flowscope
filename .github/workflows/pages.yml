@@ -1,0 +1,59 @@
+# Builds the static viewer with the example traces and deploys it to GitHub Pages.
+#
+# One-time setup: in the repository, Settings > Pages > Build and deployment >
+# Source must be set to "GitHub Actions". Without it the deploy step fails.
+#
+# The example traces come from scripts/make_examples.py and are committed in
+# examples/data/. Rerun the script and commit the result when the trace format
+# or the toy models change.
+
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - name: Build viewer
+        working-directory: viewer
+        run: |
+          npm ci
+          npm run build
+      - name: Assemble site
+        run: |
+          mkdir -p site/examples
+          cp -r src/flowscope/_viewer/. site/
+          cp examples/data/*.fscope examples/data/index.json site/examples/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

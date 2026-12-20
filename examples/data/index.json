@@ -1,0 +1,12 @@
+[
+  {
+    "file": "eight-gaussians.fscope",
+    "title": "Eight Gaussians",
+    "description": "2-D mixture of eight Gaussians, 64 samples. Euler, Heun and RK4 at 8 steps, Euler at 32 and an RK4 reference at 200."
+  },
+  {
+    "file": "glyphs.fscope",
+    "title": "Glyphs",
+    "description": "16x16 grayscale glyph images, 8 samples. Euler, Heun and RK4 at 8 steps, Euler at 32 and an RK4 reference at 40."
+  }
+]
