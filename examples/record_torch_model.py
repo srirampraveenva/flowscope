@@ -1,10 +1,10 @@
-"""Template: record your own torch velocity network on a cluster job.
+"""Template: record your own torch velocity network to a file.
 
     python examples/record_torch_model.py runs.fscope
 
 Replace load_model() with your own network. As written it uses an untrained
-MLP so the script runs end to end. Copy the .fscope file back and open it in
-the viewer, or load it with flowscope.load_traces.
+MLP so the script runs end to end. Open the .fscope file in the viewer with
+flowscope serve, or load it with flowscope.load_traces.
 
 Needs PyTorch: pip install "flowscope[torch]".
 """

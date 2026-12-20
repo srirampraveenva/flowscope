@@ -4,7 +4,7 @@ Debugger and visualizer for flow matching / rectified flow samplers.
 
 Records every solver step of a sampling run to a `.fscope` file. The viewer steps through the trajectory and shows the state, velocity and predicted final sample at each step, compares solvers and step counts against a reference run, and can re-run sampling from an edited state.
 
-Recording and viewing are separate, so a cluster job can write the file and the viewer can open it on a laptop.
+Recording and viewing are separate, so a run can be recorded once and opened later.
 
 Demo with example traces, no install needed: https://srirampraveenva.github.io/flowscope/
 
