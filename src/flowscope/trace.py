@@ -14,8 +14,8 @@ with per-sample shape D:
                                  for example decoded previews or activations
 
 Files use the .fscope extension. A file is a numpy .npz archive that holds
-one or more named runs plus a JSON manifest, so a cluster job can write
-several solver settings for the same starting noise into one file. Arrays are
+one or more named runs plus a JSON manifest, so several solver settings for
+the same starting noise can go into one file. Arrays are
 stored under "<run>/<field>" and the manifest under "manifest.json" as UTF-8
 bytes. Loading never unpickles.
 """
