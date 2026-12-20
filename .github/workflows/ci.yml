@@ -29,8 +29,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -e ".[dev]"
-      - run: pytest -q tests/test_adapters.py
+      - run: pip install -e ".[dev]" diffusers
+      - run: pytest -q tests/test_adapters.py tests/test_rectified_flow_example.py
 
   viewer:
     runs-on: ubuntu-latest

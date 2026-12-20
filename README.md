@@ -82,6 +82,16 @@ flowscope serve --model path/to/models.py:make_model
 
 `--model` takes a toy model name or `module:attribute`, where the attribute is a `LiveModel` or a zero-argument factory that returns one. `flowscope.live_model(velocity, sample_shape, name, meta)` builds one from a velocity function. To branch from runs in a file, the model name must match the `model` entry in their metadata. See `examples/live_model.py`.
 
+### Real model example
+
+```
+pip install -e ".[torch]" diffusers transformers accelerate
+python examples/record_rectified_flow.py --prompt "a red fox in the snow" --out rf.fscope
+flowscope serve rf.fscope
+```
+
+Records 2-Rectified Flow distilled from Stable Diffusion 1.5 (`XCLiu/2_rectified_flow_from_sd_1_5`, CC BY-NC 4.0) with euler at 25 and 4 steps, heun at 12 and an rk4 reference, all from the same latent noise. Every step stores `x1_hat` decoded through the VAE, which the viewer shows as a "decoded" row. Needs a CUDA GPU for 512px. The weights download on the first run.
+
 ### diffusers
 
 `flowscope.adapters.diffusers.DiffusersFlowRecorder` records a diffusers flow matching pipeline through `callback_on_step_end`. Experimental, only tested against a mocked pipeline so far.
