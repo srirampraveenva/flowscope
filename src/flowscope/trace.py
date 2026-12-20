@@ -25,9 +25,10 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -149,7 +150,7 @@ class Trace:
         return save_traces(path, {run: self})
 
     @classmethod
-    def load(cls, path: str | Path, run: str | None = None) -> "Trace":
+    def load(cls, path: str | Path, run: str | None = None) -> Trace:
         return load_trace(path, run)
 
     def _arrays(self) -> dict[str, np.ndarray]:
@@ -236,10 +237,13 @@ def load_traces(path: str | Path) -> dict[str, Trace]:
         manifest = _parse_manifest(data)
         runs: dict[str, Trace] = {}
         for name, info in manifest["runs"].items():
-            get = lambda key: data[f"{name}{_SEP}{key}"]  # noqa: E731
+
+            def get(key: str, name: str = name) -> np.ndarray:
+                return data[f"{name}{_SEP}{key}"]
+
             prefix = f"{name}{_SEP}extras."
             extras = {
-                k[len(prefix):]: data[k] for k in data.files if k.startswith(prefix)
+                k[len(prefix) :]: data[k] for k in data.files if k.startswith(prefix)
             }
             has_stages = f"{name}{_SEP}stage_ts" in data.files
             runs[name] = Trace(

@@ -13,8 +13,9 @@ for all steps are stacked into trace.extras[name].
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -115,25 +116,42 @@ def resume(
 
     Returns a full-length trace: steps before k are copied from the original,
     steps from k on are recomputed. Pass x to start the tail from an edited
-    state instead of trace.xs[step]. Extras are only kept when probes are
-    given again, because old probe outputs would not match the new tail.
+    state instead of trace.xs[step].
+
+    The tail is integrated in the dtype of the stored trajectory, so resuming
+    a float32 trace from step 0 reproduces it exactly. Cast the trace to
+    float64 first if you want a more accurate tail.
+
+    Probe outputs from the original run would not match the new tail, so
+    extras are dropped unless probes are given again. Then the tail is probed
+    and joined to the original head for every probe name the original has.
     """
     if not 0 <= step <= trace.num_steps:
         raise ValueError(f"step must be in [0, {trace.num_steps}]")
     solver_name = solver or trace.meta.get("solver", "euler")
-    solver_obj = get_solver(solver_name) if isinstance(solver_name, str) else solver_name
+    solver_obj = (
+        get_solver(solver_name) if isinstance(solver_name, str) else solver_name
+    )
     if record_stages is None:
         record_stages = trace.stage_ts is not None
     start = trace.xs[step] if x is None else np.asarray(x, dtype=trace.xs.dtype)
     if start.shape != trace.xs.shape[1:]:
         raise ValueError(f"x must have shape {trace.xs.shape[1:]}, got {start.shape}")
 
+    meta = dict(trace.meta)
+    meta.update({"branched_from_step": int(step), "edited": x is not None})
+
     if step == trace.num_steps:
         xs = trace.xs.copy()
         xs[-1] = start
         return Trace(
-            ts=trace.ts, xs=xs, vs=trace.vs, nfe=trace.nfe, meta=dict(trace.meta),
-            stage_ts=trace.stage_ts, stage_vs=trace.stage_vs,
+            ts=trace.ts,
+            xs=xs,
+            vs=trace.vs,
+            nfe=trace.nfe,
+            meta=meta,
+            stage_ts=trace.stage_ts,
+            stage_vs=trace.stage_vs,
         )
 
     tail = _integrate(
@@ -153,12 +171,13 @@ def resume(
             stage_vs = np.concatenate([trace.stage_vs[head], tail.stage_vs])
     elif record_stages and step == 0:
         stage_ts, stage_vs = tail.stage_ts, tail.stage_vs
-    extras = {}
-    if probes and step == 0:
-        extras = tail.extras
-    meta = dict(trace.meta)
-    meta.update({"branched_from_step": int(step), "edited": x is not None,
-                 "solver": solver_obj.name})
+    extras: dict[str, np.ndarray] = {}
+    for name, arr in tail.extras.items():
+        if step == 0:
+            extras[name] = arr
+        elif name in trace.extras and trace.extras[name].shape[1:] == arr.shape[1:]:
+            extras[name] = np.concatenate([trace.extras[name][head], arr])
+    meta["solver"] = solver_obj.name
     return Trace(
         ts=trace.ts,
         xs=np.concatenate([trace.xs[:step], tail.xs]),
