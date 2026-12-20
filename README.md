@@ -6,6 +6,8 @@ Records every solver step of a sampling run to a `.fscope` file. The viewer step
 
 Recording and viewing are separate, so a cluster job can write the file and the viewer can open it on a laptop.
 
+Demo with example traces, no install needed: https://srirampraveenva.github.io/flowscope/
+
 ![Glyph images at step 3 of 8](docs/images/glyphs.png)
 
 ## Install
@@ -119,7 +121,6 @@ Tests: `pytest` in the root, `npm test` in `viewer/`.
 
 - SD3 / FLUX on real weights with decoded `x1_hat` previews
 - Attention map probes for transformer velocity networks
-- Static viewer on GitHub Pages with example traces
 - Diffusion samplers and other ODE/SDE-based models
 
 ## License
